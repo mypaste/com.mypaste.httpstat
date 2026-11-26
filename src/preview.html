@@ -104,6 +104,10 @@
   .doc-close:hover { color: var(--ink); border-color: var(--line); background: var(--panel); }
   .doc-close:focus-visible { box-shadow: inset 0 0 0 1px var(--focus); }
   .doc-close svg { width: 14px; height: 14px; }
+  /* A menu page sits inside the host's tab and canvas (D-1234): closing the
+     window is the host's own control, and a second X would do the same thing
+     from inside the page. */
+  body[data-mode="menu"] .doc-close { display: none; }
 
   .probe {
     flex: none;
