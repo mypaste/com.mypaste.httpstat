@@ -37,7 +37,6 @@ function one<T extends Element>(selector: string): T {
   return element;
 }
 
-const form = one<HTMLFormElement>("#probe-form");
 const urlInput = one<HTMLInputElement>("#url");
 const runButton = one<HTMLButtonElement>("#run");
 const statusElement = one<HTMLParagraphElement>("#status");
@@ -362,7 +361,15 @@ function drawHeaders(report: Report): void {
   }
 }
 
-form.addEventListener("submit", (event) => {
+// The surface runs in a frame sandboxed without `allow-forms` (PLUGINS.md
+// §5), where a form's submit event never fires. The probe starts from the
+// button's click, and Enter in the field asks for the same thing.
+runButton.addEventListener("click", () => {
+  void runProbe(urlInput.value);
+});
+
+urlInput.addEventListener("keydown", (event) => {
+  if (event.key !== "Enter" || event.isComposing || event.keyCode === 229) return;
   event.preventDefault();
   void runProbe(urlInput.value);
 });
