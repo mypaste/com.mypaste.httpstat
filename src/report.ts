@@ -182,6 +182,175 @@ export function parseReport(output: string): Report {
   return report;
 }
 
+/**
+ * D-1252: the working state a detach carries between two windows. It is the
+ * URL the reader typed and the measured report currently on screen — never the
+ * host's item, the theme or stored settings, and never response headers or a
+ * body (only the size and truncation flag the page draws).
+ */
+export interface PageDraft {
+  url: string;
+  report: Report | null;
+}
+
+/** The page's own bounds: the input's cap, a short text cap and one day. */
+const MAX_DRAFT_URL = 4096;
+const MAX_DRAFT_TEXT = 1024;
+const MAX_DRAFT_MS = 86_400_000;
+
+function carriedText(value: unknown, max: number): string | null {
+  return typeof value === "string" && value.length <= max ? value : null;
+}
+
+/** undefined means absent; null means present but malformed. */
+function optionalText(value: unknown, max: number): string | null | undefined {
+  if (value === undefined) return undefined;
+  return carriedText(value, max);
+}
+
+/** A non-negative finite number within `max`; anything else is malformed. */
+function carriedAmount(value: unknown, max = Number.MAX_SAFE_INTEGER): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > max) {
+    return null;
+  }
+  return value;
+}
+
+/** Keeps the facts the page draws and drops the headers (D-1252). */
+function draftReport(report: Report): Record<string, unknown> {
+  const carried: Record<string, unknown> = {
+    url: report.url,
+    method: report.method,
+    status: report.status,
+    statusText: report.statusText,
+    statusLine: report.statusLine,
+    proto: report.proto,
+    contentLength: report.contentLength,
+    size: report.size,
+    bodyTruncated: report.bodyTruncated,
+    timings: { ...report.timings },
+  };
+  if (report.remoteAddr !== undefined) carried.remoteAddr = report.remoteAddr;
+  if (report.remoteIp !== undefined) carried.remoteIp = report.remoteIp;
+  if (report.remotePort !== undefined) carried.remotePort = report.remotePort;
+  if (report.contentType !== undefined) carried.contentType = report.contentType;
+  if (report.tls !== undefined) carried.tls = { ...report.tls };
+  return carried;
+}
+
+/**
+ * encodeDraft is the provider a detach asks through (D-1252). Nothing typed
+ * and nothing measured is nothing to carry; otherwise the value names its own
+ * version so the other window can refuse an unknown one.
+ */
+export function encodeDraft(url: string, report: Report | null): unknown {
+  if (url === "" && report === null) return null;
+  return { v: 1, url, report: report === null ? null : draftReport(report) };
+}
+
+function decodeDraftTimings(value: unknown): Timings | null {
+  if (!isRecord(value)) return null;
+  const dns = carriedAmount(value.dns, MAX_DRAFT_MS);
+  const connect = carriedAmount(value.connect, MAX_DRAFT_MS);
+  const tls = carriedAmount(value.tls, MAX_DRAFT_MS);
+  const server = carriedAmount(value.server, MAX_DRAFT_MS);
+  const transfer = carriedAmount(value.transfer, MAX_DRAFT_MS);
+  const total = carriedAmount(value.total, MAX_DRAFT_MS);
+  const namelookup = carriedAmount(value.namelookup, MAX_DRAFT_MS);
+  const pretransfer = carriedAmount(value.pretransfer, MAX_DRAFT_MS);
+  const starttransfer = carriedAmount(value.starttransfer, MAX_DRAFT_MS);
+  if (dns === null || connect === null || tls === null || server === null ||
+    transfer === null || total === null || namelookup === null ||
+    pretransfer === null || starttransfer === null) {
+    return null;
+  }
+  if (total <= 0) return null;
+  return { dns, connect, tls, server, transfer, total, namelookup, pretransfer, starttransfer };
+}
+
+function decodeDraftReport(value: unknown): Report | null {
+  if (!isRecord(value)) return null;
+  const url = carriedText(value.url, MAX_DRAFT_URL);
+  const method = carriedText(value.method, MAX_DRAFT_TEXT);
+  const statusText = carriedText(value.statusText, MAX_DRAFT_TEXT);
+  const statusLine = carriedText(value.statusLine, MAX_DRAFT_TEXT);
+  const proto = carriedText(value.proto, MAX_DRAFT_TEXT);
+  const size = carriedAmount(value.size);
+  const status = value.status;
+  const contentLength = value.contentLength;
+  const bodyTruncated = value.bodyTruncated;
+  if (url === null || method === null || statusText === null || statusLine === null ||
+    proto === null || size === null) {
+    return null;
+  }
+  if (typeof status !== "number" || !Number.isInteger(status) || status < 100 || status > 599) {
+    return null;
+  }
+  if (typeof contentLength !== "number" || !Number.isInteger(contentLength) ||
+    contentLength < -1) {
+    return null;
+  }
+  if (typeof bodyTruncated !== "boolean") return null;
+  const timings = decodeDraftTimings(value.timings);
+  if (timings === null) return null;
+  const report: Report = {
+    url,
+    method,
+    status,
+    statusText,
+    statusLine,
+    proto,
+    contentLength,
+    size,
+    bodyTruncated,
+    // The draft never carries headers, so the second window shows none.
+    headers: [],
+    timings,
+  };
+  const remoteAddr = optionalText(value.remoteAddr, MAX_DRAFT_TEXT);
+  const remoteIp = optionalText(value.remoteIp, MAX_DRAFT_TEXT);
+  const remotePort = optionalText(value.remotePort, MAX_DRAFT_TEXT);
+  const contentType = optionalText(value.contentType, MAX_DRAFT_TEXT);
+  if (remoteAddr === null || remoteIp === null || remotePort === null ||
+    contentType === null) {
+    return null;
+  }
+  if (remoteAddr !== undefined) report.remoteAddr = remoteAddr;
+  if (remoteIp !== undefined) report.remoteIp = remoteIp;
+  if (remotePort !== undefined) report.remotePort = remotePort;
+  if (contentType !== undefined) report.contentType = contentType;
+  if (value.tls !== undefined) {
+    if (!isRecord(value.tls)) return null;
+    const version = carriedText(value.tls.version, MAX_DRAFT_TEXT);
+    const cipher = carriedText(value.tls.cipher, MAX_DRAFT_TEXT);
+    if (version === null || cipher === null) return null;
+    const tls: TlsInfo = { version, cipher };
+    const serverName = optionalText(value.tls.serverName, MAX_DRAFT_TEXT);
+    const protocol = optionalText(value.tls.protocol, MAX_DRAFT_TEXT);
+    if (serverName === null || protocol === null) return null;
+    if (serverName !== undefined) tls.serverName = serverName;
+    if (protocol !== undefined) tls.protocol = protocol;
+    report.tls = tls;
+  }
+  return report;
+}
+
+/**
+ * decodeDraft validates a delivered value before the page applies any of it
+ * (D-1252): a non-object, an unknown version or a wrong field type yields null
+ * and leaves the page unchanged.
+ */
+export function decodeDraft(value: unknown): PageDraft | null {
+  if (!isRecord(value) || value.v !== 1) return null;
+  const url = carriedText(value.url, MAX_DRAFT_URL);
+  if (url === null) return null;
+  if (value.report === null) return { url, report: null };
+  if (value.report === undefined) return null;
+  const report = decodeDraftReport(value.report);
+  if (report === null) return null;
+  return { url, report };
+}
+
 /** phases lays the measured spans on one track. The TLS row exists only when
  * the handshake did; every other span is always there, even at zero. */
 export function phases(report: Report): Phase[] {

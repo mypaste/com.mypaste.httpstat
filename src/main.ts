@@ -13,6 +13,8 @@
 
 import { connectSurface } from "./bridge";
 import {
+  decodeDraft,
+  encodeDraft,
   formatBytes,
   formatDuration,
   formatPercent,
@@ -411,6 +413,30 @@ bridge.onMenu(() => {
   document.body.dataset.mode = "menu";
   setStatus("输入或粘贴地址，按回车开始计时；复制会记成一条新记录");
   urlInput.focus();
+});
+
+// D-1252: the typed URL and the report on screen are this page's working
+// state, so a detach (Cmd+D) asks for them and a window opened with them hands
+// them back. The provider answers from memory — the detach cannot wait for a
+// request — and the other window draws the same answer without probing again.
+bridge.setDraftProvider(() => encodeDraft(urlInput.value, lastReport));
+
+bridge.onDraft((draft) => {
+  const carried = decodeDraft(draft);
+  // A malformed draft is ignored: decodeDraft returns null and the page is
+  // left exactly as it mounted.
+  if (carried === null) return;
+  urlInput.value = carried.url;
+  if (carried.report === null) return;
+  lastReport = carried.report;
+  render(carried.report);
+  // The window may not have been laid out when the draft landed; measure the
+  // pixel-driven ladder and strip once a frame is available.
+  requestAnimationFrame(() => {
+    if (lastReport === null) return;
+    drawPhaseStrip(lastReport, false);
+    drawMarks(lastReport, false);
+  });
 });
 
 // The ladder and the strip are measured in pixels, so a narrower card needs

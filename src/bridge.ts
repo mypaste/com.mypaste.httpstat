@@ -7,6 +7,11 @@
  * one of its own package's internal commands (D-1084). The probe itself runs
  * in this package's Go runtime; the page never opens a socket of its own.
  * Every request carries exactly the fields it needs.
+ *
+ * D-1252: the page's working state crosses a detach through the host. A detach
+ * asks this document for it through one message, answered with the channel's
+ * standard result; a window opened with a draft delivers it right after the
+ * menu notice. The bridge carries the value; the page decides what it means.
  */
 
 export type SurfaceTextItem = { kind: "text"; title: string; text: string };
@@ -42,6 +47,19 @@ export interface SurfaceBridge {
   readonly menu: boolean;
   /** Registers the one receiver for the menu notice; at most once. */
   onMenu(listener: () => void): void;
+  /**
+   * Registers where this page's working state comes from (D-1252): a detach
+   * asks for it through one draft message and the page answers synchronously
+   * with the channel's standard result carrying the value. Returning null
+   * means there is nothing to carry.
+   */
+  setDraftProvider(provider: (() => unknown) | null): void;
+  /**
+   * Registers the one receiver for the draft a detach carried into this window
+   * (D-1252). The host delivers it once, right after the menu notice, and a
+   * receiver registered after that still learns what was carried.
+   */
+  onDraft(listener: (draft: unknown) => void): void;
   /** Runs one internal command of this package against `text`. */
   invoke(pluginId: string, commandId: string, text: string): Promise<InvokeResult>;
   copy(text: string): Promise<BridgeResult>;
@@ -56,6 +74,29 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 /** The host's first message to a menu page, before the theme (D-1234). */
 function isMenuMode(data: unknown): boolean {
   return isRecord(data) && data.v === 1 && data.type === "menu";
+}
+
+/**
+ * The host asks a mounted page for its working state before a detach opens the
+ * menu's window (D-1252). The page answers with the channel's standard result,
+ * so the ask and every other request share one reply shape.
+ */
+function isDraftAsk(data: unknown): data is { v: 1; type: "draft"; requestId: number } {
+  return isRecord(data) && data.v === 1 && data.type === "draft" &&
+    typeof data.requestId === "number";
+}
+
+/**
+ * The host hands a window's page the draft a detach carried in, right after
+ * the menu notice (D-1252). The page knows it is a menu page before this
+ * arrives, so a receiver registered during mount already listens for it.
+ */
+function isDraftDelivery(data: unknown): data is {
+  v: 1;
+  type: "draft";
+  value: unknown;
+} {
+  return isRecord(data) && data.v === 1 && data.type === "draft" && "value" in data;
 }
 
 /** The application's resolved colour scheme (D-1042). */
@@ -120,6 +161,13 @@ export function connectSurface(): SurfaceBridge {
   let nextRequest = 1;
   let delivering = false;
   let menu = false;
+  // Draft carry (D-1252): where the page's working state comes from, the
+  // receivers for a draft a detach carried in, and the last one for a receiver
+  // that registered after the delivery landed.
+  let draftProvider: (() => unknown) | null = null;
+  const draftListeners: ((draft: unknown) => void)[] = [];
+  let carriedDraft: unknown = null;
+  let draftDelivered = false;
 
   function post(message: unknown): void {
     parent.postMessage(message, "*");
@@ -146,6 +194,27 @@ export function connectSurface(): SurfaceBridge {
     if (isMenuMode(data)) {
       menu = true;
       for (const listener of menuListeners.splice(0)) listener();
+      return;
+    }
+    if (isDraftAsk(data)) {
+      // Answered in this same turn, from memory: a detach cannot wait for a
+      // runtime round-trip, and the provider must never start a request.
+      post({
+        v: 1,
+        type: "result",
+        requestId: data.requestId,
+        ok: true,
+        value: draftProvider ? draftProvider() : null,
+      });
+      return;
+    }
+    if (isDraftDelivery(data)) {
+      // The host delivers the carried draft once, after the menu notice and
+      // before the theme; a duplicate cannot overwrite what was applied.
+      if (draftDelivered) return;
+      draftDelivered = true;
+      carriedDraft = data.value;
+      for (const listener of draftListeners.splice(0)) listener(carriedDraft);
       return;
     }
     const item = parseItem(data);
@@ -191,6 +260,16 @@ export function connectSurface(): SurfaceBridge {
     onMenu(listener) {
       if (menu) listener();
       else menuListeners.push(listener);
+    },
+    setDraftProvider(provider) {
+      draftProvider = provider;
+    },
+    onDraft(listener) {
+      if (draftDelivered) {
+        listener(carriedDraft);
+        return;
+      }
+      draftListeners.push(listener);
     },
     async invoke(pluginId, commandId, text) {
       const result = await request({ type: "invoke", pluginId, commandId, text });
