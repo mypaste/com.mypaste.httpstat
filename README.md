@@ -38,6 +38,12 @@ and `src/main.ts` instead. The `httpstat` runtime is built from
 `src/cmd/mypaste-httpstat` with Go 1.27.1 and ships as the archive's
 `httpstat` entrypoint.
 
+## 致谢
+
+计时分段的呈现沿用 httpstat 的做法（MIT）：https://github.com/reorx/httpstat ；探针是本扩展自己的 Go 程序，不含其代码。
+
+窗口、主题与剪贴板由 MyPaste 宿主提供：https://github.com/mypaste 。
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
